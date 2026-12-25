@@ -379,4 +379,222 @@ def health():
     return {"status": "ok", "service": "krikbuzz-live"}
 
 
-@app.post("/api/auth/register", status
+@app.post("/api/auth/register", status_code=201)
+def register(req: RegisterRequest, db: Session = Depends(get_db)):
+    if db.query(User).filter((User.email == req.email.lower()) | (User.username == req.username)).first():
+        raise HTTPException(status_code=400, detail="Email or username already exists")
+    user = User(
+        username=req.username.strip(),
+        email=req.email.strip().lower(),
+        password_hash=password_hash.hash(req.password),
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    token = create_access_token(user.id, user.username)
+    return {"access_token": token, "token_type": "bearer", "user": {"id": user.id, "username": user.username}}
+
+
+@app.post("/api/auth/login")
+def login(req: LoginRequest, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == req.email.strip().lower()).first()
+    if not user or not password_hash.verify(req.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    token = create_access_token(user.id, user.username)
+    return {"access_token": token, "token_type": "bearer", "user": {"id": user.id, "username": user.username}}
+
+
+@app.get("/api/matches")
+def list_matches(db: Session = Depends(get_db)):
+    seed_default_match(db)
+    matches = db.query(Match).order_by(Match.id.desc()).all()
+    return [serialize_match(m) for m in matches]
+
+
+@app.post("/api/matches", status_code=201)
+def create_match(req: CreateMatchRequest, _: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    match = Match(
+        title=req.title.strip(),
+        team_batting=req.team_batting.strip(),
+        team_bowling=req.team_bowling.strip(),
+        overs_limit=req.overs_limit,
+        target_runs=req.target_runs,
+        status="live",
+    )
+    db.add(match)
+    db.commit()
+    db.refresh(match)
+    return serialize_match(match)
+
+
+@app.get("/api/matches/{match_id}")
+def get_match(match_id: int, db: Session = Depends(get_db)):
+    match = db.query(Match).filter(Match.id == match_id).first()
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    balls = db.query(Ball).filter(Ball.match_id == match_id).order_by(Ball.seq.desc()).limit(40).all()
+    messages = (
+        db.query(ChatMessage)
+        .filter(ChatMessage.match_id == match_id, ChatMessage.flagged == False)  # noqa: E712
+        .order_by(ChatMessage.id.desc())
+        .limit(40)
+        .all()
+    )
+    return {
+        "match": serialize_match(match),
+        "balls": [serialize_ball(b) for b in reversed(balls)],
+        "messages": [
+            {
+                "id": m.id,
+                "username": m.username,
+                "content": m.content,
+                "created_at": m.created_at.isoformat(),
+            }
+            for m in reversed(messages)
+        ],
+    }
+
+
+@app.post("/api/matches/{match_id}/events", status_code=201)
+async def post_ball_event(
+    match_id: int,
+    req: BallEventRequest,
+    _: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    match = db.query(Match).filter(Match.id == match_id).first()
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    ball = apply_ball_event(db, match, req.event_type, req.striker, req.bowler)
+    payload = {"type": "ball", "match": serialize_match(match), "ball": serialize_ball(ball)}
+    await manager.broadcast(match_id, payload)
+    return payload
+
+
+@app.post("/api/matches/{match_id}/predictions", status_code=201)
+def create_prediction(
+    match_id: int,
+    req: PredictionRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    match = db.query(Match).filter(Match.id == match_id).first()
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    pred = Prediction(
+        match_id=match_id,
+        user_id=user.id,
+        over_number=req.over_number,
+        choice=req.choice.strip(),
+    )
+    db.add(pred)
+    db.commit()
+    db.refresh(pred)
+    return {
+        "id": pred.id,
+        "over_number": pred.over_number,
+        "choice": pred.choice,
+        "settled": pred.settled,
+        "points_delta": pred.points_delta,
+    }
+
+
+@app.get("/api/matches/{match_id}/predictions/me")
+def my_predictions(match_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    preds = (
+        db.query(Prediction)
+        .filter(Prediction.match_id == match_id, Prediction.user_id == user.id)
+        .order_by(Prediction.id.desc())
+        .all()
+    )
+    total_points = sum(p.points_delta for p in preds if p.settled)
+    return {
+        "total_points": total_points,
+        "predictions": [
+            {
+                "id": p.id,
+                "over_number": p.over_number,
+                "choice": p.choice,
+                "settled": p.settled,
+                "points_delta": p.points_delta,
+            }
+            for p in preds
+        ],
+    }
+
+
+@app.post("/api/matches/{match_id}/chat", status_code=201)
+async def post_chat(
+    match_id: int,
+    req: ChatRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    match = db.query(Match).filter(Match.id == match_id).first()
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+
+    now = time.monotonic()
+    bucket = chat_rate_buckets[user.id]
+    while bucket and now - bucket[0] > 10.0:
+        bucket.popleft()
+    if len(bucket) >= 5:
+        raise HTTPException(status_code=429, detail="Slow down—max 5 chat messages per 10 seconds.")
+    bucket.append(now)
+
+    mod = moderate_chat_message(req.content)
+    msg = ChatMessage(
+        match_id=match_id,
+        user_id=user.id,
+        username=user.username,
+        content=mod["cleaned"] or req.content.strip(),
+        flagged=mod["flagged"],
+    )
+    db.add(msg)
+    db.commit()
+    db.refresh(msg)
+
+    if not mod["allowed"]:
+        raise HTTPException(status_code=422, detail=mod["reason"])
+
+    payload = {
+        "type": "chat",
+        "message": {
+            "id": msg.id,
+            "username": msg.username,
+            "content": msg.content,
+            "created_at": msg.created_at.isoformat(),
+        },
+    }
+    await manager.broadcast(match_id, payload)
+    return payload["message"]
+
+
+@app.post("/api/matches/{match_id}/ask")
+def ask_match(match_id: int, req: AskRequest, db: Session = Depends(get_db)):
+    match = db.query(Match).filter(Match.id == match_id).first()
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    recent = db.query(Ball).filter(Ball.match_id == match_id).order_by(Ball.seq.desc()).limit(10).all()
+    recent_dicts = [serialize_ball(b) for b in reversed(recent)]
+    return answer_match_question(req.question, serialize_match(match), recent_dicts)
+
+
+@app.post("/api/matches/{match_id}/sim")
+async def control_sim(match_id: int, req: SimControlRequest, db: Session = Depends(get_db)):
+    match = db.query(Match).filter(Match.id == match_id).first()
+    if not match:
+        raise HTTPException(status_code=404, detail="Match not found")
+
+    existing = sim_tasks.get(match_id)
+    if existing and not existing.done():
+        existing.cancel()
+
+    if req.action == "start":
+        match.status = "live"
+        db.commit()
+        sim_tasks[match_id] = asyncio.create_task(_run_demo_loop(match_id, req.interval_sec))
+    elif req.action == "reset":
+        db.query(Ball).filter(Ball.match_id == match_id).delete()
+        match.runs = 0
+        match.wickets = 0
