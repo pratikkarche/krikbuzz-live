@@ -108,16 +108,16 @@
   const badge = document.querySelector(".status, #status, [data-status]");
 
   async function pollMatch() {
-    try {
-      const res = await fetch("/matches/1", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (badge) badge.textContent = "Live";
-      window.latestMatchData = data;
-    } catch (_) {
-      if (badge) badge.textContent = "Retrying...";
-    }
+  try {
+    const res = await fetch("/api/matches/1", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (badge) badge.textContent = "Live";
+    window.latestMatchData = data;
+  } catch (_) {
+    if (badge) badge.textContent = "Retrying...";
   }
+}
 
   window.simControl = async function (action) {
     await fetch("/matches/1/sim", {
