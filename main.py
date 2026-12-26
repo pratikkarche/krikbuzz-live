@@ -598,11 +598,18 @@ async def control_sim(match_id: int, req: SimControlRequest, db: Session = Depen
         db.query(Ball).filter(Ball.match_id == match_id).delete()
         match.runs = 0
         match.wickets = 0
-@app.websocket("/ws/matches/{match_id}")
-async def match_websocket(websocket: WebSocket, match_id: int):
-    await manager.connect(match_id, websocket)
-    try:
-        while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        manager.disconnect(match_id, websocket)
+<script>
+  const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(`${wsProtocol}//${window.location.host}/ws`);
+
+  window.simControl = function (action) {
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ action }));
+    }
+  };
+
+  socket.onopen = () => {
+    const badge = document.querySelector(".status, #status, [data-status]");
+    if (badge) badge.textContent = "Live";
+  };
+</script>        match.balls_bowled = 0
