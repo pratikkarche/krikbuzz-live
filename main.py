@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Set
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -426,6 +426,9 @@ def create_match(req: CreateMatchRequest, _: User = Depends(get_current_user), d
     db.refresh(match)
     return serialize_match(match)
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
 
 @app.get("/api/matches/{match_id}")
 def get_match(match_id: int, db: Session = Depends(get_db)):
