@@ -107,27 +107,38 @@
 <script>
   const badge = document.getElementById("wsStatus") || document.querySelector(".status, #status, [data-status]");
 
-  async function pollMatch() {
+async function pollMatch() {
   try {
     const res = await fetch("/api/matches/1", { cache: "no-store" });
+    if (res.status === 404) {
+      if (badge) badge.textContent = "No Match 1";
+      const title = document.getElementById("matchTitle");
+      if (title) title.textContent = "Create Match 1 first";
+      return;
+    }
     if (!res.ok) return;
+
     const data = await res.json();
-    if (badge) badge.textContent = "Live";
+    const m = data.match || data;
     window.latestMatchData = data;
+
+    if (badge) badge.textContent = "Live";
+    const title = document.getElementById("matchTitle");
+    const score = document.getElementById("scoreText");
+    const probText = document.getElementById("probText");
+    const probBar = document.getElementById("probBar");
+
+    if (title) title.textContent = m.title || m.name || `Match #${m.id || 1}`;
+    if (score) {
+      const runs = m.runs ?? m.score ?? 0;
+      const wkts = m.wickets ?? 0;
+      const overs = m.overs ?? 0.0;
+      score.textContent = `${runs}/${wkts} (${overs})`;
+    }
+    const prob = Number(m.win_prob ?? m.win_probability ?? 50);
+    if (probText) probText.textContent = `Win prob: ${prob}%`;
+    if (probBar) probBar.style.width = `${Math.max(0, Math.min(100, prob))}%`;
   } catch (_) {
     if (badge) badge.textContent = "Retrying...";
   }
-}
-
-  window.simControl = async function (action) {
-    await fetch("/matches/1/sim", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
-    });
-    pollMatch();
-  };
-
-  pollMatch();
-  setInterval(pollMatch, 2000);
-</script> 
+} 
