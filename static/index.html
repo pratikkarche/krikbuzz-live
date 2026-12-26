@@ -105,7 +105,7 @@
         <button class="primary" onclick="simControl('start')">Resume Sim</button>
 
 <script>
-  const badge = document.querySelector(".status, #status, [data-status]");
+  const badge = document.getElementById("wsStatus") || document.querySelector(".status, #status, [data-status]");
 
   async function pollMatch() {
   try {
