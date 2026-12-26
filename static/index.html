@@ -105,7 +105,7 @@
         <button class="primary" onclick="simControl('start')">Resume Sim</button>
 <script>
   const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(`${wsProtocol}//${window.location.host}/ws`);
+  const socket = new WebSocket(`${wsProtocol}//${window.location.host}/ws/matches/1`);
 
   window.simControl = function (action) {
     if (socket.readyState === WebSocket.OPEN) {
