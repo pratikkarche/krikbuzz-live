@@ -103,18 +103,31 @@
       <div class="bar-wrap"><div class="bar-fill" id="probBar" style="width:50%"></div></div>
       <div class="row">
         <button class="primary" onclick="simControl('start')">Resume Sim</button>
+
 <script>
-  const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-const socket = new WebSocket(`${wsProtocol}//${window.location.host}/ws/matches/1`);
+  const badge = document.querySelector(".status, #status, [data-status]");
 
-  window.simControl = function (action) {
-    if (socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ action }));
+  async function pollMatch() {
+    try {
+      const res = await fetch("/matches/1", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (badge) badge.textContent = "Live";
+      window.latestMatchData = data;
+    } catch (_) {
+      if (badge) badge.textContent = "Retrying...";
     }
+  }
+
+  window.simControl = async function (action) {
+    await fetch("/matches/1/sim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    pollMatch();
   };
 
-  socket.onopen = () => {
-    const badge = document.querySelector(".status, #status, [data-status]");
-    if (badge) badge.textContent = "Live";
-  };
-</script>        <button onclick="simControl('pause')">Pause</button
+  pollMatch();
+  setInterval(pollMatch, 2000);
+</script> 
